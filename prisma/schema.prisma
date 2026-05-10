@@ -1,0 +1,314 @@
+// SIFIX - AI-Powered Wallet Security
+// Prisma schema for threat intelligence and reputation system
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// CORE TABLES
+// ============================================
+
+model Address {
+  id           String   @id @default(cuid())
+  address      String   @unique
+  chain        String   @default("0g-galileo")
+  addressType  String   @default("EOA") // EOA, SMART_CONTRACT, PROXY
+  riskScore    Int      @default(0)
+  riskLevel    String   @default("LOW") // LOW, MEDIUM, HIGH, CRITICAL
+  totalReports Int      @default(0)
+  firstSeenAt  DateTime @default(now())
+  lastSeenAt   DateTime @default(now())
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Relations
+  reports    ThreatReport[]
+  scans      TransactionScan[]
+  reputation ReputationScore?
+  tags       AddressTag[]
+
+  @@index([riskScore])
+  @@index([riskLevel])
+  @@index([chain])
+  @@map("addresses")
+}
+
+model ThreatReport {
+  id        String  @id @default(cuid())
+  addressId String
+  address   Address @relation(fields: [addressId], references: [id], onDelete: Cascade)
+
+  reporterAddress String
+  threatType      String // PHISHING, MALICIOUS_CONTRACT, etc
+  severity        Int // 0-100
+  riskLevel       String // LOW, MEDIUM, HIGH, CRITICAL
+
+  // Evidence
+  evidenceHash    String // IPFS/0G Storage hash
+  explanation     String // AI-generated explanation
+  transactionHash String? // Related transaction
+
+  // AI Analysis
+  aiModel        String @default("gpt-4")
+  confidence     Int // 0-100
+  simulationData String? // JSON simulation results (stored as string for SQLite)
+
+  // Status
+  status     String    @default("PENDING") // PENDING, VERIFIED, REJECTED, DISPUTED
+  verifiedBy String?
+  verifiedAt DateTime?
+
+  // On-chain
+  onchainTxHash String? // Transaction hash when reported on-chain
+  blockNumber   Int?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([addressId])
+  @@index([reporterAddress])
+  @@index([threatType])
+  @@index([riskLevel])
+  @@index([status])
+  @@index([createdAt])
+  @@index([addressId, status])
+  @@index([riskLevel, status])
+  @@index([reporterAddress, createdAt])
+  @@map("threat_reports")
+}
+
+model TransactionScan {
+  id        String  @id @default(cuid())
+  addressId String
+  address   Address @relation(fields: [addressId], references: [id], onDelete: Cascade)
+
+  // Transaction details
+  from  String
+  to    String
+  value BigInt? // Wei amount
+  data  String? // Hex data
+
+  // Simulation results
+  simulationSuccess Boolean
+  gasUsed           BigInt? // Gas units
+  stateChanges      String? // JSON (stored as string for SQLite)
+
+  // AI Analysis
+  riskScore       Int // 0-100
+  riskLevel       String // LOW, MEDIUM, HIGH, CRITICAL
+  recommendation  String // APPROVE, REJECT, WARN
+  explanation     String
+  detectedThreats String? // JSON array of threats (stored as string for SQLite)
+
+  // Metadata
+  scanDuration Int? // milliseconds
+  agentVersion String @default("1.0.0")
+
+  createdAt DateTime @default(now())
+
+  @@index([addressId])
+  @@index([from])
+  @@index([riskLevel])
+  @@index([createdAt])
+  @@index([addressId, riskLevel])
+  @@index([from, createdAt])
+  @@map("transaction_scans")
+}
+
+model ReputationScore {
+  id        String  @id @default(cuid())
+  addressId String  @unique
+  address   Address @relation(fields: [addressId], references: [id], onDelete: Cascade)
+
+  // Scores
+  overallScore  Int @default(0) // 0-100
+  reporterScore Int @default(0) // Quality of reports submitted
+  accuracyScore Int @default(0) // Accuracy of past reports
+
+  // Stats
+  reportsSubmitted Int @default(0)
+  reportsVerified  Int @default(0)
+  reportsRejected  Int @default(0)
+
+  // On-chain data
+  onchainReputation Int? // From SifixReputation contract
+  lastSyncedAt      DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([overallScore])
+  @@index([reporterScore])
+  @@map("reputation_scores")
+}
+
+// ============================================
+// SYSTEM TABLES
+// ============================================
+
+model UserProfile {
+  id      String @id @default(cuid())
+  address String @unique
+
+  // Stats
+  scansPerformed   Int @default(0)
+  threatsDetected  Int @default(0)
+  reportsSubmitted Int @default(0)
+
+  // Settings
+  autoReport     Boolean @default(false) // Auto-report HIGH/CRITICAL threats
+  notifyOnThreat Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("user_profiles")
+}
+
+model SearchHistory {
+  id          String   @id @default(cuid())
+  userAddress String?
+  searchType  String // "address" | "transaction"
+  query       String
+  riskScore   Int      @default(0)
+  riskLevel   String   @default("LOW")
+  result      String? // JSON snapshot (stored as string for SQLite)
+  createdAt   DateTime @default(now())
+
+  @@index([userAddress])
+  @@index([createdAt])
+  @@map("search_history")
+}
+
+model SyncLog {
+  id             String    @id @default(cuid())
+  source         String // "0g-storage" | "contract"
+  status         String // "success" | "failed"
+  recordsAdded   Int       @default(0)
+  recordsUpdated Int       @default(0)
+  error          String?
+  startedAt      DateTime  @default(now())
+  completedAt    DateTime?
+
+  @@index([source])
+  @@index([startedAt])
+  @@map("sync_logs")
+}
+
+// ============================================
+// USER SETTINGS TABLES
+// ============================================
+
+model UserSettings {
+  id        String @id @default(cuid())
+  address   String @unique
+
+  // AI Provider settings
+  // aiProvider values: "default" | "openai" | "groq" | "0g-compute" | "ollama" | "custom"
+  aiProvider String  @default("default")
+  aiApiKey   String?
+  aiBaseUrl  String?
+  aiModel    String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([address])
+  @@map("user_settings")
+}
+
+model ExtensionSession {
+  id            String   @id @default(cuid())
+  walletAddress String
+  token         String   @unique
+  userAgent     String?
+  isActive      Boolean  @default(true)
+  lastUsedAt    DateTime @default(now())
+  expiresAt     DateTime
+  createdAt     DateTime @default(now())
+
+  @@index([token])
+  @@index([walletAddress])
+  @@index([expiresAt])
+  @@map("extension_sessions")
+}
+
+model ScamDomain {
+  id          String   @id @default(cuid())
+  domain      String   @unique
+  riskScore   Int      @default(80)
+  category    String   @default("PHISHING") // PHISHING, MALWARE, SCAM, RUGPULL, FAKE_AIRDROP
+  description String?
+  source      String   @default("COMMUNITY") // COMMUNITY, AUTOMATED, MANUAL, GOPUS
+  reportedBy  String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([domain])
+  @@index([category])
+  @@index([isActive])
+  @@map("scam_domains")
+}
+
+model AddressTag {
+  id        String  @id @default(cuid())
+  addressId String
+  address   Address @relation(fields: [addressId], references: [id], onDelete: Cascade)
+  tag       String
+  taggedBy  String? // Wallet address of tagger
+  upvotes   Int     @default(0)
+  downvotes Int     @default(0)
+
+  createdAt DateTime @default(now())
+
+  @@unique([addressId, tag])
+  @@index([addressId])
+  @@index([tag])
+  @@index([taggedBy])
+  @@map("address_tags")
+}
+
+model Watchlist {
+  id             String   @id @default(cuid())
+  userAddress    String   // The watcher's address
+  watchedAddress String   // The address being watched
+  label          String?  // Optional label
+  lastScore      Int      @default(0)
+  prevScore      Int      @default(0)
+  alertOnChange  Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([userAddress, watchedAddress])
+  @@index([userAddress])
+  @@index([watchedAddress])
+  @@map("watchlist")
+}
+
+model ScanHistory {
+  id            String   @id @default(cuid())
+  fromAddress   String
+  toAddress     String
+  riskScore     Int
+  riskLevel     String   // SAFE | LOW | MEDIUM | HIGH | CRITICAL
+  recommendation String  // BLOCK | WARN | ALLOW
+  reasoning     String?
+  threats       String?  // JSON array stored as string
+  confidence    Float    @default(0)
+  rootHash      String?  // 0G Storage root hash
+  storageExplorer String? // 0G Storage explorer URL
+  analyzedAt    DateTime @default(now())
+
+  @@index([fromAddress])
+  @@index([toAddress])
+  @@index([riskLevel])
+  @@index([analyzedAt])
+  @@map("scan_history")
+}
